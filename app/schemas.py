@@ -8,6 +8,9 @@ from pydantic import BaseModel, Field, field_validator
 
 MAX_MATCHES = 12
 MAX_TOPICS = 12
+MAX_VENUES = 6
+MIN_MINUTE = 0
+MAX_MINUTE = 24 * 60  # 当天分钟：0..1440
 
 
 class TeamIn(BaseModel):
@@ -117,3 +120,87 @@ class EventOut(BaseModel):
     kind: str
     detail: str
     created_at: str
+
+
+# ============================================================ 场表 / 换场
+
+class VenueIn(BaseModel):
+    # 教室下标（0 起），与 assignments 中的 venue_idx 对齐
+    idx: int = Field(ge=0, lt=MAX_VENUES)
+    name: str = Field(min_length=1, max_length=100)
+    # 是否备用教室
+    is_backup: bool = False
+
+
+class VenueAssignmentIn(BaseModel):
+    # 场次下标（建轮时 matches 列表下标，0 起）
+    match_idx: int = Field(ge=0)
+    venue_idx: int = Field(ge=0, lt=MAX_VENUES)
+    # 当天起止分钟：[start_minute, end_minute)，首尾相接允许
+    start_minute: int = Field(ge=MIN_MINUTE, le=MAX_MINUTE)
+    end_minute: int = Field(ge=MIN_MINUTE, le=MAX_MINUTE)
+
+    @field_validator("end_minute")
+    @classmethod
+    def _positive_length(cls, v: int, info) -> int:
+        start = info.data.get("start_minute")
+        if start is not None and v <= start:
+            raise ValueError("end_minute must be greater than start_minute")
+        return v
+
+
+class ScheduleCreate(BaseModel):
+    """每轮登记一次的场表：教室清单（含备用，最多 6 间）+ 每场初始安排。"""
+
+    venues: list[VenueIn] = Field(min_length=1, max_length=MAX_VENUES)
+    assignments: list[VenueAssignmentIn] = Field(min_length=1, max_length=MAX_MATCHES)
+
+    @field_validator("venues")
+    @classmethod
+    def _unique_venue_idx(cls, v: list[VenueIn]) -> list[VenueIn]:
+        idxs = [x.idx for x in v]
+        if len(set(idxs)) != len(idxs):
+            raise ValueError("venue indices must be unique")
+        if sorted(idxs) != list(range(len(idxs))):
+            raise ValueError("venue indices must be contiguous starting from 0")
+        return v
+
+
+class DeactivateIn(BaseModel):
+    venue_idx: int = Field(ge=0, lt=MAX_VENUES)
+
+
+class VenueOut(BaseModel):
+    idx: int
+    name: str
+    is_backup: bool
+    active: bool
+    deactivated_at: str | None = None
+
+
+class MatchVenueOut(BaseModel):
+    match_idx: int
+    label: str
+    venue_idx: int | None
+    venue_name: str | None
+    start_minute: int
+    end_minute: int
+    needs_reassign: bool
+
+
+class ScheduleOut(BaseModel):
+    round_id: int
+    venues: list[VenueOut]
+    assignments: list[MatchVenueOut]
+
+
+class ReassignOut(BaseModel):
+    round_id: int
+    # 本次成功换场的场次 match_idx -> 新教室 idx
+    moved: dict[str, int]
+    # 补排后仍待换场、没排上的场次（按场次下标升序）
+    unscheduled: list[int]
+    # 补排入账时可用的教室下标（停用的教室不可用）
+    available_venue_indices: list[int]
+    # 本次没有待换场场次时为 True，场表原样不动
+    nothing_to_do: bool = False

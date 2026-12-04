@@ -92,6 +92,18 @@ CREATE TABLE IF NOT EXISTS team_forbidden (
     PRIMARY KEY (team_id, topic_idx)
 );
 
+-- 场表（每轮最多登记一次）：最多 6 间教室，含备用教室
+CREATE TABLE IF NOT EXISTS venues (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    round_id INTEGER NOT NULL REFERENCES rounds(id) ON DELETE CASCADE,
+    idx INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    is_backup INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1,
+    deactivated_at TEXT,
+    UNIQUE(round_id, idx)
+);
+
 CREATE TABLE IF NOT EXISTS matches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     round_id INTEGER NOT NULL REFERENCES rounds(id) ON DELETE CASCADE,
@@ -103,6 +115,12 @@ CREATE TABLE IF NOT EXISTS matches (
     drawn_at TEXT,
     -- 抽该场时各候选辩题的权重 JSON（重复抽返回原题时原样回显）
     draw_weights TEXT,
+    -- 场表登记的初始教室与当天起止分钟；reassignment 只改教室，时段照用
+    venue_id INTEGER REFERENCES venues(id) ON DELETE SET NULL,
+    start_minute INTEGER,
+    end_minute INTEGER,
+    -- 待换场标记：停用其教室时立即置 1，补排成功后置 0
+    needs_reassign INTEGER NOT NULL DEFAULT 0,
     UNIQUE(round_id, idx)
 );
 
@@ -116,6 +134,15 @@ CREATE TABLE IF NOT EXISTS event_log (
 );
 """
 
+# 旧版本数据库的增量迁移：matches 表补齐场表相关列
+_MIGRATIONS = (
+    "ALTER TABLE matches ADD COLUMN venue_id INTEGER REFERENCES venues(id) "
+    "ON DELETE SET NULL",
+    "ALTER TABLE matches ADD COLUMN start_minute INTEGER",
+    "ALTER TABLE matches ADD COLUMN end_minute INTEGER",
+    "ALTER TABLE matches ADD COLUMN needs_reassign INTEGER NOT NULL DEFAULT 0",
+)
+
 
 def init_db(db_path: str | None = None) -> None:
     path = db_path or get_db_path()
@@ -123,6 +150,11 @@ def init_db(db_path: str | None = None) -> None:
     conn = _connect(path)
     try:
         conn.executescript(SCHEMA)
+        existing = {r["name"] for r in conn.execute("PRAGMA table_info(matches)")}
+        for stmt in _MIGRATIONS:
+            column = stmt.split("ADD COLUMN")[1].split()[0]
+            if column not in existing:
+                conn.execute(stmt)
         conn.commit()
     finally:
         conn.close()
